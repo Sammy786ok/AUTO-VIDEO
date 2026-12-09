@@ -1,0 +1,52 @@
+name: Daily YouTube Video Upload
+
+on:
+  schedule:
+    # روزانہ شام 6 بجے (UTC) - پاکستان کے مطابق رات 11 بجے
+    # پاکستان شام 6 بجے کے لیے: 13 18 * * * لکھیں
+    - cron: '0 18 * * *'
+  workflow_dispatch:  # دستی طور پر بھی چلا سکتے ہیں
+
+jobs:
+  create-and-upload:
+    runs-on: ubuntu-latest
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      
+    - name: Setup Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.11'
+        
+    - name: Install FFmpeg
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y ffmpeg
+        
+    - name: Install dependencies
+      run: pip install -r requirements.txt
+      
+    - name: Create config.json from secrets
+      run: |
+        echo '${{ secrets.CONFIG_JSON }}' > config.json
+        
+    - name: Create YouTube credentials
+      run: |
+        echo '${{ secrets.YT_CREDENTIALS }}' > client_secrets.json
+        
+    - name: Run video maker
+      env:
+        GEMINI_KEY: ${{ secrets.GEMINI_KEY }}
+        PIXABAY_KEY: ${{ secrets.PIXABAY_KEY }}
+        UNSPLASH_KEY: ${{ secrets.UNSPLASH_KEY }}
+        COVERR_KEY: ${{ secrets.COVERR_KEY }}
+      run: python main.py
+      
+    - name: Upload final video as artifact
+      uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: final-video
+        path: output/
