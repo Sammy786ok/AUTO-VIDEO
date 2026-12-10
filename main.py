@@ -189,8 +189,6 @@ if __name__ == "__main__":
 ---
 
 ## 📝 فائل 3: `requirements.txt`
-
-```
 requests
 edge-tts
 Pillow
