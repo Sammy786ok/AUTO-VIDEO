@@ -186,8 +186,6 @@ if __name__ == "__main__":
     final_video = build_video(assets, voice_path)
     if final_video: upload_to_yt(final_video, seo_data)
     print("✅ DONE!")
-```
-
 ---
 
 ## 📝 فائل 3: `requirements.txt`
