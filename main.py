@@ -187,12 +187,3 @@ if __name__ == "__main__":
     if final_video: upload_to_yt(final_video, seo_data)
     print("✅ DONE!")
 ---
-
-## 📝 فائل 3: `requirements.txt`
-requests
-edge-tts
-Pillow
-google-generativeai
-google-api-python-client
-google-auth-oauthlib
-google-auth-httplib2
