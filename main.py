@@ -364,4 +364,210 @@ def make_fallback_card(out_img: Path, width: int, height: int, idx: int) -> Path
     draw.rectangle([80, 80, width - 80, height - 80], outline=(180, 150, 70), width=3)
     img.save(out_img)
     return out_img
-      
+     def build_synced_segment(
+    seg: dict,
+    seg_index: int,
+    cfg: dict,
+    width: int,
+    height: int,
+    fps: int,
+) -> Path | None:
+    seg_dir = WORK_DIR / f"seg_{seg_index:02d}"
+    seg_dir.mkdir(parents=True, exist_ok=True)
+    audio_mp3 = seg_dir / "voice.mp3"
+
+    try:
+        asyncio.run(synth_tts(seg["text"], audio_mp3))
+    except Exception as e:
+        print(f"⚠️ TTS failed on segment {seg_index}: {e}")
+        return None
+
+    voice_dur = get_media_duration(audio_mp3)
+    videos, photos = fetch_stock_assets(cfg, seg["query"], seg_dir / "assets")
+
+    if not videos and not photos:
+        fb = make_fallback_card(seg_dir / "fb.jpg", width, height, seg_index)
+        photos = [fb]
+
+    subclips: list[Path] = []
+    remaining = voice_dur
+    step_i = 0
+    query_words = {w.lower() for w in seg.get("query", "").split() if len(w) > 2}
+
+    while remaining > 0.25:
+        use_photo = bool(photos and (not videos or step_i % 5 == 4))
+
+        if use_photo:
+            dur = min(remaining, cfg["photo_duration"])
+            p_file = photos[step_i % len(photos)]
+            c_path = seg_dir / f"sub_{step_i:03d}.mp4"
+            make_animated_photo_clip(p_file, c_path, dur, width, height, fps)
+        else:
+            v_file = videos[step_i % len(videos)]
+            src_name = v_file.stem.lower()
+            is_highly_related = any(qw in src_name for qw in query_words) or (step_i % 6 == 0)
+
+            if is_highly_related and remaining > cfg["clip_max"] + 1.5:
+                preferred_len = random.uniform(cfg["clip_max"] + 1.5, 9.0)
+                dur = min(remaining, preferred_len)
+            else:
+                target_len = random.uniform(cfg["clip_min"], cfg["clip_max"])
+                dur = min(remaining, target_len)
+
+            dur = max(0.3, dur)
+            c_path = seg_dir / f"sub_{step_i:03d}.mp4"
+            make_video_segment_clip(v_file, c_path, dur, width, height, fps)
+
+        subclips.append(c_path)
+        remaining -= dur
+        step_i += 1
+
+    concat_txt = seg_dir / "list.txt"
+    with open(concat_txt, "w", encoding="utf-8") as f:
+        for sc in subclips:
+            f.write(f"file '{sc.as_posix()}'\n")
+
+    silent_seg = seg_dir / "silent.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-f",
+            "concat",
+            "-safe",
+            "0",
+            "-i",
+            str(concat_txt),
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            str(silent_seg),
+        ],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+    muxed_seg = seg_dir / "muxed.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-i",
+            str(silent_seg),
+            "-i",
+            str(audio_mp3),
+            "-c:v",
+            "copy",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            "-t",
+            f"{voice_dur:.3f}",
+            str(muxed_seg),
+        ],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    return muxed_seg
+
+
+def concat_final_video(segment_videos: list[Path], out_mp4: Path) -> Path:
+    list_file = WORK_DIR / "final_list.txt"
+    with open(list_file, "w", encoding="utf-8") as f:
+        for sv in segment_videos:
+            f.write(f"file '{sv.as_posix()}'\n")
+
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-f",
+            "concat",
+            "-safe",
+            "0",
+            "-i",
+            str(list_file),
+            "-c",
+            "copy",
+            str(out_mp4),
+        ],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    return out_mp4
+
+
+def upload_private_video(video_path: Path, seo: dict) -> str:
+    if not TOKEN_PATH.exists():
+        raise FileNotFoundError("token.json missing; set YT_TOKEN secret in GitHub Actions.")
+
+    creds = Credentials.from_authorized_user_file(str(TOKEN_PATH), YOUTUBE_SCOPES)
+    if creds.expired and creds.refresh_token:
+        creds.refresh(Request())
+        TOKEN_PATH.write_text(creds.to_json(), encoding="utf-8")
+
+    youtube = build("youtube", "v3", credentials=creds)
+    body = {
+        "snippet": {
+            "title": str(seo.get("title", "Mystery & Hidden Things"))[:95],
+            "description": str(seo.get("description", ""))[:4900],
+            "tags": seo.get("tags", ["Mystery", "Hidden Things"]),
+            "categoryId": "24",
+        },
+        "status": {
+            "privacyStatus": "private",
+            "selfDeclaredMadeForKids": False,
+        },
+    }
+
+    media = MediaFileUpload(str(video_path), chunksize=-1, resumable=True)
+    request = youtube.videos().insert(part="snippet,status", body=body, media_body=media)
+    response = None
+    while response is None:
+        _, response = request.next_chunk()
+    return response.get("id", "")
+
+
+def main() -> None:
+    if WORK_DIR.exists():
+        shutil.rmtree(WORK_DIR, ignore_errors=True)
+    WORK_DIR.mkdir(parents=True, exist_ok=True)
+
+    cfg = load_config()
+    width, height = parse_resolution(cfg["resolution"])
+    fps = cfg["fps"]
+
+    seo = generate_long_script_and_seo(cfg)
+    built_segments: list[Path] = []
+    total_sec = 0.0
+
+    for idx, seg in enumerate(seo["segments"]):
+        muxed = build_synced_segment(seg, idx, cfg, width, height, fps)
+        if muxed and muxed.exists():
+            built_segments.append(muxed)
+            total_sec += get_media_duration(muxed)
+
+    if not built_segments:
+        raise RuntimeError("No video segments could be generated.")
+
+    final_video = WORK_DIR / "final_mystery_video.mp4"
+    concat_final_video(built_segments, final_video)
+    actual_dur = get_media_duration(final_video)
+    print(f"🎬 Final duration: {actual_dur:.1f}s ({actual_dur/60:.1f} mins)")
+
+    video_id = upload_private_video(final_video, seo)
+    print(f"✅ Uploaded as PRIVATE. Video ID: {video_id}")
+
+    shutil.rmtree(WORK_DIR, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    main()
+
