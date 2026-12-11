@@ -171,3 +171,124 @@ def generate_long_script_and_seo(cfg: dict) -> dict:
     seo_meta["description"] = "\n".join(lines)[:4800]
     return seo_meta
         
+async def synth_tts(text: str, out_mp3: Path) -> None:
+    comm = edge_tts.Communicate(text=text, voice="en-US-ChristopherNeural")
+    await comm.save(str(out_mp3))
+
+def get_media_duration(file_path: Path) -> float:
+    cmd = ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", str(file_path)]
+    res = subprocess.run(cmd, capture_output=True, text=True, check=True)
+    return max(0.5, float(res.stdout.strip()))
+
+def fetch_stock_assets(cfg: dict, query: str, dest_dir: Path) -> tuple[list[Path], list[Path]]:
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    videos, photos = [], []
+    if cfg["pixabay_key"]:
+        try:
+            r = requests.get("https://pixabay.com/api/videos/", params={"key": cfg["pixabay_key"], "q": query, "per_page": 6}, timeout=20)
+            if r.ok:
+                for i, hit in enumerate(r.json().get("hits", [])[:4]):
+                    vids = hit.get("videos", {})
+                    url = vids.get("medium", {}).get("url") or vids.get("small", {}).get("url") or vids.get("large", {}).get("url")
+                    if url:
+                        p = dest_dir / f"pb_{random.randint(1000,9999)}_{i}.mp4"
+                        blob = requests.get(url, timeout=30).content
+                        if len(blob) > 2000:
+                            p.write_bytes(blob)
+                            videos.append(p)
+        except Exception:
+            pass
+    if cfg["coverr_key"]:
+        try:
+            r = requests.get("https://api.coverr.co/videos", params={"query": query, "apiKey": cfg["coverr_key"], "page_size": 4}, timeout=20)
+            if r.ok:
+                items = r.json().get("hits", []) or r.json().get("videos", [])
+                for i, item in enumerate(items[:3]):
+                    url = item.get("urls", {}).get("mp4") or item.get("mp4")
+                    if url:
+                        p = dest_dir / f"cv_{random.randint(1000,9999)}_{i}.mp4"
+                        blob = requests.get(url, timeout=30).content
+                        if len(blob) > 2000:
+                            p.write_bytes(blob)
+                            videos.append(p)
+        except Exception:
+            pass
+    if cfg["unsplash_key"]:
+        try:
+            r = requests.get("https://api.unsplash.com/search/photos", params={"query": query, "per_page": 6, "orientation": "landscape"}, headers={"Authorization": f"Client-ID {cfg['unsplash_key']}"}, timeout=20)
+            if r.ok:
+                for i, item in enumerate(r.json().get("results", [])[:4]):
+                    url = item.get("urls", {}).get("regular")
+                    if url:
+                        p = dest_dir / f"us_{random.randint(1000,9999)}_{i}.jpg"
+                        blob = requests.get(url, timeout=30).content
+                        if len(blob) > 2000:
+                            p.write_bytes(blob)
+                            photos.append(p)
+        except Exception:
+            pass
+    return videos, photos
+
+def make_animated_photo_clip(photo_path: Path, out_clip: Path, dur: float, width: int, height: int, fps: int) -> None:
+    total_frames = max(1, int(round(dur * fps)))
+    vf = f"scale={width * 2}:{height * 2}:force_original_aspect_ratio=increase,crop={width * 2}:{height * 2},zoompan=z='min(zoom+0.0015,1.18)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={total_frames}:s={width}x{height}:fps={fps},format=yuv420p"
+    cmd = ["ffmpeg", "-y", "-loop", "1", "-t", str(dur), "-i", str(photo_path), "-vf", vf, "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(out_clip)]
+    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+def make_video_segment_clip(src_video: Path, out_clip: Path, dur: float, width: int, height: int, fps: int) -> None:
+    vf = f"scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},fps={fps},format=yuv420p"
+    cmd = ["ffmpeg", "-y", "-stream_loop", "-1", "-t", str(dur), "-i", str(src_video), "-vf", vf, "-an", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(out_clip)]
+    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+def make_fallback_card(out_img: Path, width: int, height: int, idx: int) -> Path:
+    palette = [(16, 24, 38), (24, 20, 36), (14, 30, 34)]
+    img = Image.new("RGB", (width, height), color=palette[idx % len(palette)])
+    draw = ImageDraw.Draw(img)
+    draw.rectangle([80, 80, width - 80, height - 80], outline=(180, 150, 70), width=3)
+    img.save(out_img)
+    return out_img
+
+def build_synced_segment(seg: dict, seg_index: int, cfg: dict, width: int, height: int, fps: int) -> Path | None:
+    seg_dir = WORK_DIR / f"seg_{seg_index:02d}"
+    seg_dir.mkdir(parents=True, exist_ok=True)
+    audio_mp3 = seg_dir / "voice.mp3"
+    try:
+        asyncio.run(synth_tts(seg["text"], audio_mp3))
+    except Exception as e:
+        print(f"⚠️ TTS failed on segment {seg_index}: {e}")
+        return None
+    voice_dur = get_media_duration(audio_mp3)
+    videos, photos = fetch_stock_assets(cfg, seg["query"], seg_dir / "assets")
+    if not videos and not photos:
+        photos = [make_fallback_card(seg_dir / "fb.jpg", width, height, seg_index)]
+    subclips, remaining, step_i = [], voice_dur, 0
+    query_words = {w.lower() for w in seg.get("query", "").split() if len(w) > 2}
+    while remaining > 0.25:
+        use_photo = bool(photos and (not videos or step_i % 5 == 4))
+        if use_photo:
+            dur = min(remaining, cfg["photo_duration"])
+            c_path = seg_dir / f"sub_{step_i:03d}.mp4"
+            make_animated_photo_clip(photos[step_i % len(photos)], c_path, dur, width, height, fps)
+        else:
+            v_file = videos[step_i % len(videos)]
+            is_related = any(qw in v_file.stem.lower() for qw in query_words) or (step_i % 6 == 0)
+            if is_related and remaining > cfg["clip_max"] + 1.5:
+                dur = min(remaining, random.uniform(cfg["clip_max"] + 1.5, 9.0))
+            else:
+                dur = min(remaining, random.uniform(cfg["clip_min"], cfg["clip_max"]))
+            dur = max(0.3, dur)
+            c_path = seg_dir / f"sub_{step_i:03d}.mp4"
+            make_video_segment_clip(v_file, c_path, dur, width, height, fps)
+        subclips.append(c_path)
+        remaining -= dur
+        step_i += 1
+    concat_txt = seg_dir / "list.txt"
+    with open(concat_txt, "w", encoding="utf-8") as f:
+        for sc in subclips:
+            f.write(f"file '{sc.as_posix()}'\n")
+    silent_seg = seg_dir / "silent.mp4"
+    subprocess.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat_txt), "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(silent_seg)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    muxed_seg = seg_dir / "muxed.mp4"
+    subprocess.run(["ffmpeg", "-y", "-i", str(silent_seg), "-i", str(audio_mp3), "-c:v", "copy", "-c:a", "aac", "-b:a", "128k", "-t", f"{voice_dur:.3f}", str(muxed_seg)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return muxed_seg
+    
