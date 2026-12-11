@@ -353,9 +353,7 @@ def make_video_segment_clip(src_video: Path, out_clip: Path, dur: float, width: 
         str(out_clip),
     ]
     subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-
-
-def make_fallback_card(out_img: Path, width: int, height: int, idx: int) -> Path:
+    def make_fallback_card(out_img: Path, width: int, height: int, idx: int) -> Path:
     img = Image.new("RGB", (width, height), color=(12, 18, 28))
     draw = ImageDraw.Draw(img)
     palette = [(16, 24, 38), (24, 20, 36), (14, 30, 34)]
@@ -375,8 +373,7 @@ def make_fallback_card(out_img: Path, width: int, height: int, idx: int) -> Path
     seg_dir = WORK_DIR / f"seg_{seg_index:02d}"
     seg_dir.mkdir(parents=True, exist_ok=True)
     audio_mp3 = seg_dir / "voice.mp3"
-
-    try:
+try:
         asyncio.run(synth_tts(seg["text"], audio_mp3))
     except Exception as e:
         print(f"⚠️ TTS failed on segment {seg_index}: {e}")
@@ -388,16 +385,13 @@ def make_fallback_card(out_img: Path, width: int, height: int, idx: int) -> Path
     if not videos and not photos:
         fb = make_fallback_card(seg_dir / "fb.jpg", width, height, seg_index)
         photos = [fb]
-
-    subclips: list[Path] = []
+subclips: list[Path] = []
     remaining = voice_dur
     step_i = 0
     query_words = {w.lower() for w in seg.get("query", "").split() if len(w) > 2}
-
-    while remaining > 0.25:
+while remaining > 0.25:
         use_photo = bool(photos and (not videos or step_i % 5 == 4))
-
-        if use_photo:
+ if use_photo:
             dur = min(remaining, cfg["photo_duration"])
             p_file = photos[step_i % len(photos)]
             c_path = seg_dir / f"sub_{step_i:03d}.mp4"
@@ -421,13 +415,11 @@ def make_fallback_card(out_img: Path, width: int, height: int, idx: int) -> Path
         subclips.append(c_path)
         remaining -= dur
         step_i += 1
-
-    concat_txt = seg_dir / "list.txt"
+ concat_txt = seg_dir / "list.txt"
     with open(concat_txt, "w", encoding="utf-8") as f:
         for sc in subclips:
             f.write(f"file '{sc.as_posix()}'\n")
-
-    silent_seg = seg_dir / "silent.mp4"
+ silent_seg = seg_dir / "silent.mp4"
     subprocess.run(
         [
             "ffmpeg",
@@ -450,8 +442,7 @@ def make_fallback_card(out_img: Path, width: int, height: int, idx: int) -> Path
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
-
-    muxed_seg = seg_dir / "muxed.mp4"
+ muxed_seg = seg_dir / "muxed.mp4"
     subprocess.run(
         [
             "ffmpeg",
@@ -475,8 +466,6 @@ def make_fallback_card(out_img: Path, width: int, height: int, idx: int) -> Path
         stderr=subprocess.DEVNULL,
     )
     return muxed_seg
-
-
 def concat_final_video(segment_videos: list[Path], out_mp4: Path) -> Path:
     list_file = WORK_DIR / "final_list.txt"
     with open(list_file, "w", encoding="utf-8") as f:
@@ -502,18 +491,14 @@ def concat_final_video(segment_videos: list[Path], out_mp4: Path) -> Path:
         stderr=subprocess.DEVNULL,
     )
     return out_mp4
-
-
 def upload_private_video(video_path: Path, seo: dict) -> str:
     if not TOKEN_PATH.exists():
         raise FileNotFoundError("token.json missing; set YT_TOKEN secret in GitHub Actions.")
-
-    creds = Credentials.from_authorized_user_file(str(TOKEN_PATH), YOUTUBE_SCOPES)
+  creds = Credentials.from_authorized_user_file(str(TOKEN_PATH), YOUTUBE_SCOPES)
     if creds.expired and creds.refresh_token:
         creds.refresh(Request())
         TOKEN_PATH.write_text(creds.to_json(), encoding="utf-8")
-
-    youtube = build("youtube", "v3", credentials=creds)
+  youtube = build("youtube", "v3", credentials=creds)
     body = {
         "snippet": {
             "title": str(seo.get("title", "Mystery & Hidden Things"))[:95],
@@ -526,15 +511,12 @@ def upload_private_video(video_path: Path, seo: dict) -> str:
             "selfDeclaredMadeForKids": False,
         },
     }
-
-    media = MediaFileUpload(str(video_path), chunksize=-1, resumable=True)
+  media = MediaFileUpload(str(video_path), chunksize=-1, resumable=True)
     request = youtube.videos().insert(part="snippet,status", body=body, media_body=media)
     response = None
     while response is None:
         _, response = request.next_chunk()
     return response.get("id", "")
-
-
 def main() -> None:
     if WORK_DIR.exists():
         shutil.rmtree(WORK_DIR, ignore_errors=True)
@@ -566,8 +548,5 @@ def main() -> None:
     print(f"✅ Uploaded as PRIVATE. Video ID: {video_id}")
 
     shutil.rmtree(WORK_DIR, ignore_errors=True)
-
-
 if __name__ == "__main__":
     main()
-
