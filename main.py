@@ -291,4 +291,65 @@ def build_synced_segment(seg: dict, seg_index: int, cfg: dict, width: int, heigh
     muxed_seg = seg_dir / "muxed.mp4"
     subprocess.run(["ffmpeg", "-y", "-i", str(silent_seg), "-i", str(audio_mp3), "-c:v", "copy", "-c:a", "aac", "-b:a", "128k", "-t", f"{voice_dur:.3f}", str(muxed_seg)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return muxed_seg
+    def concat_final_video(segment_videos: list[Path], out_mp4: Path) -> Path:
+    list_file = WORK_DIR / "final_list.txt"
+    with open(list_file, "w", encoding="utf-8") as f:
+        for sv in segment_videos:
+            f.write(f"file '{sv.as_posix()}'\n")
+    subprocess.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(list_file), "-c", "copy", str(out_mp4)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return out_mp4
+
+def upload_private_video(video_path: Path, seo: dict) -> str:
+    if not TOKEN_PATH.exists():
+        raise FileNotFoundError("token.json missing; set YT_TOKEN secret in GitHub Actions.")
+    creds = Credentials.from_authorized_user_file(str(TOKEN_PATH), YOUTUBE_SCOPES)
+    if creds.expired and creds.refresh_token:
+        creds.refresh(Request())
+        TOKEN_PATH.write_text(creds.to_json(), encoding="utf-8")
+    youtube = build("youtube", "v3", credentials=creds)
+    body = {
+        "snippet": {
+            "title": str(seo.get("title", "Mystery & Hidden Things"))[:95],
+            "description": str(seo.get("description", ""))[:4900],
+            "tags": seo.get("tags", ["Mystery", "Hidden Things"]),
+            "categoryId": "24",
+        },
+        "status": {
+            "privacyStatus": "private",
+            "selfDeclaredMadeForKids": False,
+        },
+    }
+    media = MediaFileUpload(str(video_path), chunksize=-1, resumable=True)
+    request = youtube.videos().insert(part="snippet,status", body=body, media_body=media)
+    response = None
+    while response is None:
+        _, response = request.next_chunk()
+    return response.get("id", "")
+
+def main() -> None:
+    if WORK_DIR.exists():
+        shutil.rmtree(WORK_DIR, ignore_errors=True)
+    WORK_DIR.mkdir(parents=True, exist_ok=True)
+    cfg = load_config()
+    width, height = parse_resolution(cfg["resolution"])
+    fps = cfg["fps"]
+    seo = generate_long_script_and_seo(cfg)
+    built_segments, total_sec = [], 0.0
+    for idx, seg in enumerate(seo["segments"]):
+        muxed = build_synced_segment(seg, idx, cfg, width, height, fps)
+        if muxed and muxed.exists():
+            built_segments.append(muxed)
+            total_sec += get_media_duration(muxed)
+    if not built_segments:
+        raise RuntimeError("No video segments could be generated.")
+    final_video = WORK_DIR / "final_mystery_video.mp4"
+    concat_final_video(built_segments, final_video)
+    actual_dur = get_media_duration(final_video)
+    print(f"🎬 Final duration: {actual_dur:.1f}s ({actual_dur/60:.1f} mins)")
+    video_id = upload_private_video(final_video, seo)
+    print(f"✅ Uploaded as PRIVATE. Video ID: {video_id}")
+    shutil.rmtree(WORK_DIR, ignore_errors=True)
+
+if __name__ == "__main__":
+    main()
     
