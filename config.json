@@ -3,10 +3,13 @@
   "pixabay_key": "58999392-62e8ad6c7b55fca4e0a5fe987",
   "unsplash_key": "KLyJa3VvjonC6g6Vs6_Di2LkFjgvc-X_sm4eKTXD5Nw",
   "coverr_key": "efd291ba6a6e6de5bda4979d4c831dda",
-  "niche": "islamic",
+  "niche": "Mystery and Hidden Things",
   "channel_handle": "@IslamicHikmat",
-  "privacy_status": "public",
-  "language": "ur",
-  "resolution": "1080x1920",
-  "fps": 30
+  "privacy_status": "private",
+  "language": "en",
+  "min_duration_seconds": 1220,
+  "clip_duration_range": [4, 5],
+  "photo_duration_seconds": 2,
+  "resolution": "1280x720",
+  "fps": 24
 }
