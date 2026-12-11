@@ -1,7 +1,7 @@
 requests
-  edge-tts
-  Pillow
-  google-generativeai
-  google-api-python-client
-  google-auth-oauthlib
-  google-auth-httplib2
+edge-tts
+Pillow
+google-generativeai
+google-api-python-client
+google-auth-oauthlib
+google-auth-httplib2
