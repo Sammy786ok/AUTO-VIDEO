@@ -291,14 +291,13 @@ def build_synced_segment(seg: dict, seg_index: int, cfg: dict, width: int, heigh
     muxed_seg = seg_dir / "muxed.mp4"
     subprocess.run(["ffmpeg", "-y", "-i", str(silent_seg), "-i", str(audio_mp3), "-c:v", "copy", "-c:a", "aac", "-b:a", "128k", "-t", f"{voice_dur:.3f}", str(muxed_seg)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return muxed_seg
-    def concat_final_video(segment_videos: list[Path], out_mp4: Path) -> Path:
+def concat_final_video(segment_videos: list[Path], out_mp4: Path) -> Path:
     list_file = WORK_DIR / "final_list.txt"
     with open(list_file, "w", encoding="utf-8") as f:
         for sv in segment_videos:
             f.write(f"file '{sv.as_posix()}'\n")
     subprocess.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(list_file), "-c", "copy", str(out_mp4)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return out_mp4
-
 def upload_private_video(video_path: Path, seo: dict) -> str:
     if not TOKEN_PATH.exists():
         raise FileNotFoundError("token.json missing; set YT_TOKEN secret in GitHub Actions.")
